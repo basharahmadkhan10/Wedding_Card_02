@@ -6,29 +6,48 @@ interface ExtendedAudioElement extends HTMLAudioElement {
   webkitPreservesPitch?: boolean;
 }
 
+const TARGET_MASTER_GAIN = 0.68;
+
 /**
- * Builds a 1.6s hall reverb impulse response with 25ms fade-in ramp
- * and one-pole low-pass smoothing to eliminate metallic white-noise buzz.
+ * Builds a silky 1.5s hall reverb impulse response with 35ms onset fade-in,
+ * 25ms tail fade-out, and 2-pass one-pole low-pass smoothing + explicit peak cap
+ * (paired with `convolver.normalize = false` to eliminate harsh gain boosts & buzz).
  */
 function createWarmHallImpulse(ctx: AudioContext): AudioBuffer {
-  const durationSec = 1.6;
+  const durationSec = 1.5;
   const sampleRate = ctx.sampleRate;
   const length = Math.floor(sampleRate * durationSec);
   const impulse = ctx.createBuffer(2, length, sampleRate);
-  const fadeSamples = Math.floor(sampleRate * 0.025);
+  const fadeInSamples = Math.max(1, Math.floor(sampleRate * 0.035));
+  const fadeOutSamples = Math.max(1, Math.floor(sampleRate * 0.025));
 
   for (let ch = 0; ch < 2; ch += 1) {
     const channelData = impulse.getChannelData(ch);
-    let prev = 0;
-    const smoothingAlpha = 0.24;
+    let lp1 = 0;
+    let lp2 = 0;
+    let maxAbs = 0;
 
     for (let i = 0; i < length; i += 1) {
       const white = Math.random() * 2 - 1;
-      // One-pole low-pass smoothing to tame high-frequency grain
-      prev = prev + smoothingAlpha * (white - prev);
-      const decay = Math.pow(1 - i / length, 2.6);
-      const fadeIn = i < fadeSamples ? i / fadeSamples : 1;
-      channelData[i] = prev * decay * fadeIn;
+      lp1 = lp1 * 0.68 + white * 0.32;
+      lp2 = lp2 * 0.68 + lp1 * 0.32;
+
+      const decay = Math.pow(1 - i / length, 3.0);
+      const fadeIn = i < fadeInSamples ? i / fadeInSamples : 1;
+      const tailRemain = length - 1 - i;
+      const fadeOut = tailRemain < fadeOutSamples ? tailRemain / fadeOutSamples : 1;
+      const val = lp2 * decay * fadeIn * fadeOut;
+      channelData[i] = val;
+      const absVal = Math.abs(val);
+      if (absVal > maxAbs) maxAbs = absVal;
+    }
+
+    // Explicit gentle peak cap (avoids Convolver auto-normalize boosting grain/buzz)
+    if (maxAbs > 0) {
+      const norm = 0.24 / maxAbs;
+      for (let i = 0; i < length; i += 1) {
+        channelData[i] *= norm;
+      }
     }
   }
   return impulse;
@@ -143,54 +162,61 @@ export function useNasheedAudio(): NasheedAudioState {
 
     const source = ctx.createMediaElementSource(audio);
 
-    // 1. Sub-bass & low-shelf control so 0.9x pitch-down never rattles phone speakers
+    // 1. Sub-bass & high-frequency fizz softening so 0.9x playback sounds silky on mobile speakers
     const subBassCut = ctx.createBiquadFilter();
     subBassCut.type = 'highpass';
-    subBassCut.frequency.value = 85;
+    subBassCut.frequency.value = 95;
     subBassCut.Q.value = 0.707;
 
     const lowShelf = ctx.createBiquadFilter();
     lowShelf.type = 'lowshelf';
-    lowShelf.frequency.value = 160;
-    lowShelf.gain.value = -2.5;
+    lowShelf.frequency.value = 170;
+    lowShelf.gain.value = -3.0;
 
-    // 2. Dry + Wet Hall Reverb split
+    const highWarmSmooth = ctx.createBiquadFilter();
+    highWarmSmooth.type = 'lowpass';
+    highWarmSmooth.frequency.value = 8500;
+    highWarmSmooth.Q.value = 0.5;
+
+    // 2. Dry + Wet Hall Reverb split (normalize=false avoids hidden +12dB convolver boost)
     const dryGain = ctx.createGain();
-    dryGain.gain.value = 0.7;
+    dryGain.gain.value = 0.62;
 
     const wetHighPass = ctx.createBiquadFilter();
     wetHighPass.type = 'highpass';
-    wetHighPass.frequency.value = 220;
+    wetHighPass.frequency.value = 260;
 
     const convolver = ctx.createConvolver();
+    convolver.normalize = false;
     convolver.buffer = createWarmHallImpulse(ctx);
 
     const wetLowPass = ctx.createBiquadFilter();
     wetLowPass.type = 'lowpass';
-    wetLowPass.frequency.value = 2200;
+    wetLowPass.frequency.value = 1900;
 
     const wetGain = ctx.createGain();
-    wetGain.gain.value = 0.18;
+    wetGain.gain.value = 0.14;
 
-    // 3. Safety limiter compressor + master gain
+    // 3. Gentle mastering safety limiter + smooth master gain
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -14;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 6;
-    compressor.attack.value = 0.005;
-    compressor.release.value = 0.18;
+    compressor.threshold.value = -10;
+    compressor.knee.value = 24;
+    compressor.ratio.value = 2.5;
+    compressor.attack.value = 0.02;
+    compressor.release.value = 0.25;
 
     const masterGain = ctx.createGain();
-    masterGain.gain.value = 0.72;
+    masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
     masterGainRef.current = masterGain;
 
     source.connect(subBassCut);
     subBassCut.connect(lowShelf);
+    lowShelf.connect(highWarmSmooth);
 
-    lowShelf.connect(dryGain);
+    highWarmSmooth.connect(dryGain);
     dryGain.connect(compressor);
 
-    lowShelf.connect(wetHighPass);
+    highWarmSmooth.connect(wetHighPass);
     wetHighPass.connect(convolver);
     convolver.connect(wetLowPass);
     wetLowPass.connect(wetGain);
@@ -211,7 +237,6 @@ export function useNasheedAudio(): NasheedAudioState {
         const audio = new Audio(WALIMA_CONFIG.nasheedAudioPath) as ExtendedAudioElement;
         audio.preload = 'metadata';
         audio.loop = true;
-        audio.crossOrigin = 'anonymous';
         audio.playbackRate = 0.9;
         audio.preservesPitch = false;
         audio.mozPreservesPitch = false;
@@ -234,8 +259,16 @@ export function useNasheedAudio(): NasheedAudioState {
 
       ensureWebAudioGraph(audio);
 
-      if (ctxRef.current && ctxRef.current.state === 'suspended') {
-        await ctxRef.current.resume();
+      if (ctxRef.current) {
+        if (ctxRef.current.state === 'suspended') {
+          await ctxRef.current.resume();
+        }
+        if (masterGainRef.current) {
+          const now = ctxRef.current.currentTime;
+          masterGainRef.current.gain.cancelScheduledValues(now);
+          masterGainRef.current.gain.setValueAtTime(0.0001, now);
+          masterGainRef.current.gain.exponentialRampToValueAtTime(TARGET_MASTER_GAIN, now + 1.35);
+        }
       }
 
       await audio.play();

@@ -1,6 +1,6 @@
-import { type FormEvent, memo, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, memo, useCallback, useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
-import { CheckCircle2, Heart, Send, Users } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, Heart, Send, Users } from 'lucide-react';
 import type { Language } from '../../i18n/translations';
 import { TRANSLATIONS } from '../../i18n/translations';
 import type { StoryCheckpointId } from '../../hooks/useStoryAutoScroll';
@@ -18,8 +18,10 @@ interface WishesRsvpSectionProps {
   onCompleteCheckpoint: (id: StoryCheckpointId) => void;
 }
 
+const PAGE_SIZE = 3;
+
 /**
- * Compact "Accept Invitation" card showing ONLY the first/latest 3 accepted guests + total count.
+ * Compact "Accept Invitation" card showing ONLY 3 accepted guests at a time with pagination + total count.
  */
 export const WishesRsvpSection = memo(function WishesRsvpSection({
   language,
@@ -33,27 +35,52 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
   const [selectedDuaIndex, setSelectedDuaIndex] = useState(0);
   const [items, setItems] = useState<RsvpGuestItem[]>([]);
   const [totalCount, setTotalCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const offlineItemsRef = useRef<RsvpGuestItem[]>([]);
+
+  const fetchPage = useCallback(async (targetPage: number) => {
+    const safePage = Math.max(1, targetPage);
+    setIsLoadingPage(true);
+    try {
+      const res = await fetch(`/api/rsvp?page=${safePage}`);
+      if (!res.ok) throw new Error('API unavailable');
+      const data = (await res.json()) as {
+        items?: RsvpGuestItem[];
+        totalCount?: number;
+        page?: number;
+        totalPages?: number;
+      };
+      setItems(Array.isArray(data.items) ? data.items.slice(0, PAGE_SIZE) : []);
+      const countVal = typeof data.totalCount === 'number' ? data.totalCount : 0;
+      setTotalCount(countVal);
+      setPage(typeof data.page === 'number' ? data.page : safePage);
+      setTotalPages(
+        typeof data.totalPages === 'number'
+          ? data.totalPages
+          : Math.max(1, Math.ceil(countVal / PAGE_SIZE)),
+      );
+    } catch {
+      const localList = offlineItemsRef.current;
+      const calcTotal = Math.max(1, Math.ceil(localList.length / PAGE_SIZE));
+      const clampedPage = Math.min(safePage, calcTotal);
+      const start = (clampedPage - 1) * PAGE_SIZE;
+      setItems(localList.slice(start, start + PAGE_SIZE));
+      setTotalCount(localList.length);
+      setPage(clampedPage);
+      setTotalPages(calcTotal);
+    } finally {
+      setIsLoadingPage(false);
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    fetch('/api/rsvp')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { items?: RsvpGuestItem[]; totalCount?: number } | null) => {
-        if (active && data) {
-          setItems(Array.isArray(data.items) ? data.items.slice(0, 3) : []);
-          setTotalCount(typeof data.totalCount === 'number' ? data.totalCount : 0);
-        }
-      })
-      .catch(() => {
-        // Keep graceful empty fallback if API is offline
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+    void fetchPage(1);
+  }, [fetchPage]);
 
   const handleSubmit = useCallback(
     async (event: FormEvent) => {
@@ -79,25 +106,36 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
           const data = (await res.json()) as {
             items?: RsvpGuestItem[];
             totalCount?: number;
+            page?: number;
+            totalPages?: number;
           };
           if (Array.isArray(data.items)) {
-            setItems(data.items.slice(0, 3));
+            setItems(data.items.slice(0, PAGE_SIZE));
           }
           if (typeof data.totalCount === 'number') {
             setTotalCount(data.totalCount);
           }
+          setPage(typeof data.page === 'number' ? data.page : 1);
+          setTotalPages(typeof data.totalPages === 'number' ? data.totalPages : 1);
         } else {
           throw new Error('Request failed');
         }
       } catch {
-        // Optimistically show guest acceptance if local preview runs without backend
-        setItems((prev) =>
-          [{ name: trimmed, dua: chosenDua, createdAt: new Date().toISOString() }, ...prev].slice(
-            0,
-            3,
-          ),
-        );
-        setTotalCount((prev) => prev + 1);
+        // Optimistically show guest acceptance & preserve local pagination if offline without API
+        offlineItemsRef.current = [
+          {
+            id: `local-${Date.now()}`,
+            name: trimmed,
+            dua: chosenDua,
+            createdAt: new Date().toISOString(),
+          },
+          ...offlineItemsRef.current,
+        ];
+        const total = offlineItemsRef.current.length;
+        setItems(offlineItemsRef.current.slice(0, PAGE_SIZE));
+        setTotalCount(total);
+        setPage(1);
+        setTotalPages(Math.max(1, Math.ceil(total / PAGE_SIZE)));
       } finally {
         setIsSubmitting(false);
         setSubmitted(true);
@@ -118,6 +156,18 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
     },
     [copy.nameRequired, copy.presetDuas, guestName, onCompleteCheckpoint, selectedDuaIndex],
   );
+
+  const handlePrevPage = useCallback(() => {
+    if (page > 1 && !isLoadingPage) {
+      void fetchPage(page - 1);
+    }
+  }, [fetchPage, isLoadingPage, page]);
+
+  const handleNextPage = useCallback(() => {
+    if (page < totalPages && !isLoadingPage) {
+      void fetchPage(page + 1);
+    }
+  }, [fetchPage, isLoadingPage, page, totalPages]);
 
   return (
     <section id="duas-rsvp" className="relative z-20 px-4 py-8 sm:py-10">
@@ -247,19 +297,27 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
             </form>
           </div>
 
-          {/* Right Column: Latest 3 Accepted Guest Cards ONLY */}
+          {/* Right Column: Latest 3 Accepted Guest Cards ONLY with Pagination */}
           <div className="lg:col-span-6 space-y-3.5">
-            <h3
-              dir={isUr ? 'rtl' : 'ltr'}
-              className={`font-editorial text-xl font-semibold text-[#f7e6c4] flex items-center gap-2 px-1 ${
-                isUr ? 'font-urdu text-2xl' : ''
-              }`}
-            >
-              <Users className="h-5 w-5 text-[#e8ca8e]" />
-              <span>
-                {copy.recentGuestsTitle} ({totalCount})
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <h3
+                dir={isUr ? 'rtl' : 'ltr'}
+                className={`font-editorial text-xl font-semibold text-[#f7e6c4] flex items-center gap-2 ${
+                  isUr ? 'font-urdu text-2xl' : ''
+                }`}
+              >
+                <Users className="h-5 w-5 text-[#e8ca8e]" />
+                <span>
+                  {copy.recentGuestsTitle} ({totalCount})
+                </span>
+              </h3>
+              <span
+                dir={isUr ? 'rtl' : 'ltr'}
+                className={`text-[11px] text-[#e8ca8e]/80 ${isUr ? 'font-urdu text-xs' : ''}`}
+              >
+                {copy.pageSummary}
               </span>
-            </h3>
+            </div>
 
             {items.length === 0 ? (
               <div className="bg-velvet-card rounded-2xl border border-[#d4af6a]/55 p-5 text-xs sm:text-sm text-[#ecd0c6]">
@@ -268,32 +326,66 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
                   : 'Be the first to accept the invitation and share a Dua for Rumana & Zakaullah.'}
               </div>
             ) : (
-              <div className="space-y-3">
-                {items.slice(0, 3).map((item, idx) => (
-                  <div
-                    key={`${item.name}-${idx}`}
-                    dir={isUr ? 'rtl' : 'ltr'}
-                    className="bg-velvet-card rounded-2xl border border-[#d4af6a]/60 p-4 shadow-md"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-editorial text-lg font-semibold text-[#f7e6c4]">
-                        {item.name}
-                      </span>
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[#d4af6a]/45 bg-[#24122e] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#e8ca8e]">
-                        <CheckCircle2 className="h-3 w-3 text-[#d4af6a]" />
-                        {isUr ? 'قبول' : 'Accepted'}
-                      </span>
-                    </div>
-                    <p
-                      className={`mt-2 text-xs sm:text-sm text-[#fcf5f1]/90 leading-relaxed ${
-                        isUr ? 'font-urdu text-sm' : 'italic'
-                      }`}
+              <>
+                <div className={`space-y-3 transition-opacity ${isLoadingPage ? 'opacity-65' : ''}`}>
+                  {items.slice(0, PAGE_SIZE).map((item, idx) => (
+                    <div
+                      key={item.id ?? `${item.name}-${idx}`}
+                      dir={isUr ? 'rtl' : 'ltr'}
+                      className="bg-velvet-card rounded-2xl border border-[#d4af6a]/60 p-4 shadow-md"
                     >
-                      “{item.dua}”
-                    </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-editorial text-lg font-semibold text-[#f7e6c4]">
+                          {item.name}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#d4af6a]/45 bg-[#24122e] px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#e8ca8e]">
+                          <CheckCircle2 className="h-3 w-3 text-[#d4af6a]" />
+                          {isUr ? 'قبول' : 'Accepted'}
+                        </span>
+                      </div>
+                      <p
+                        className={`mt-2 text-xs sm:text-sm text-[#fcf5f1]/90 leading-relaxed ${
+                          isUr ? 'font-urdu text-sm' : 'italic'
+                        }`}
+                      >
+                        “{item.dua}”
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {totalPages > 1 && (
+                  <div className="flex items-center justify-between gap-3 pt-1 px-1">
+                    <button
+                      type="button"
+                      onClick={handlePrevPage}
+                      disabled={page <= 1 || isLoadingPage}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#d4af6a]/65 bg-[#24122e]/90 px-3.5 py-1.5 text-xs font-semibold text-[#f7e6c4] transition hover:border-[#f7e6c4] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5 text-[#e8ca8e]" />
+                      <span className={isUr ? 'font-urdu text-xs leading-none' : ''}>
+                        {copy.prevPage}
+                      </span>
+                    </button>
+
+                    <span className="text-xs font-medium tracking-wider text-[#e8ca8e] tabular-nums">
+                      {page} / {totalPages}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={handleNextPage}
+                      disabled={page >= totalPages || isLoadingPage}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#d4af6a]/65 bg-[#24122e]/90 px-3.5 py-1.5 text-xs font-semibold text-[#f7e6c4] transition hover:border-[#f7e6c4] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span className={isUr ? 'font-urdu text-xs leading-none' : ''}>
+                        {copy.nextPage}
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-[#e8ca8e]" />
+                    </button>
                   </div>
-                ))}
-              </div>
+                )}
+              </>
             )}
           </div>
         </div>

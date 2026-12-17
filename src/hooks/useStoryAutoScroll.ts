@@ -50,6 +50,8 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
   const isPlayingRef = useRef(false);
   const activeCheckpointRef = useRef<StoryCheckpointId | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const resumeTimeoutRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
   const lastTimestampRef = useRef<number | null>(null);
   const lastProgressUpdateRef = useRef<number>(0);
   const currentYRef = useRef(0);
@@ -159,12 +161,18 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
     if (!enabled) return;
     setIsWaitingInitial(false);
     recomputeBounds();
+    const startY = window.scrollY;
+    for (const cp of cachedBoundsRef.current) {
+      if (cp.targetScrollY < startY - 40) {
+        completedSetRef.current.add(cp.id);
+      }
+    }
     activeCheckpointRef.current = null;
     setActiveCheckpoint(null);
     setIsComplete(false);
     isPlayingRef.current = true;
     setIsPlaying(true);
-    currentYRef.current = window.scrollY;
+    currentYRef.current = startY;
     stopRaf();
     rafIdRef.current = requestAnimationFrame(tick);
   }, [enabled, recomputeBounds, stopRaf, tick]);
@@ -187,22 +195,35 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
 
   const completeCheckpoint = useCallback(
     (id: StoryCheckpointId) => {
-      completedSetRef.current.add(id);
+      const idx = CHECKPOINT_IDS.indexOf(id);
+      for (let i = 0; i <= idx; i += 1) {
+        completedSetRef.current.add(CHECKPOINT_IDS[i]);
+      }
       if (activeCheckpointRef.current === id) {
         activeCheckpointRef.current = null;
         setActiveCheckpoint(null);
-        if (id !== 'duas-rsvp') {
-          window.setTimeout(() => {
-            recomputeBounds();
-            isPlayingRef.current = true;
-            setIsPlaying(true);
-            currentYRef.current = window.scrollY;
-            stopRaf();
-            rafIdRef.current = requestAnimationFrame(tick);
-          }, 520);
-        } else {
-          setIsComplete(true);
+      }
+
+      if (id === 'duas-rsvp') {
+        setIsComplete(true);
+        return;
+      }
+
+      // Always resume story smoothly after tapping an interactive checkpoint (such as Save the Date)
+      if (!isPlayingRef.current) {
+        if (resumeTimeoutRef.current !== null) {
+          window.clearTimeout(resumeTimeoutRef.current);
         }
+        setIsWaitingInitial(false);
+        resumeTimeoutRef.current = window.setTimeout(() => {
+          resumeTimeoutRef.current = null;
+          recomputeBounds();
+          isPlayingRef.current = true;
+          setIsPlaying(true);
+          currentYRef.current = window.scrollY;
+          stopRaf();
+          rafIdRef.current = requestAnimationFrame(tick);
+        }, 520);
       }
     },
     [recomputeBounds, stopRaf, tick],
@@ -227,11 +248,41 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
       subtree: true,
     });
 
-    const handleUserScrollCancel = (event: Event) => {
-      // Allow dragging inside the 3D WebGL canvas without cancelling the 5s hero showcase
+    const handleUserWheelCancel = (event: WheelEvent) => {
       const target = event.target;
       if (target instanceof Element && target.closest('[data-interactive-3d="true"]')) {
         return;
+      }
+      if (resumeTimeoutRef.current !== null) {
+        window.clearTimeout(resumeTimeoutRef.current);
+        resumeTimeoutRef.current = null;
+      }
+      setIsWaitingInitial(false);
+      window.clearTimeout(autoTimer);
+      if (isPlayingRef.current) {
+        pause();
+      }
+    };
+
+    const handleTouchStart = (event: TouchEvent) => {
+      touchStartYRef.current = event.touches[0]?.clientY ?? null;
+    };
+
+    const handleTouchMoveCancel = (event: TouchEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-interactive-3d="true"]')) {
+        return;
+      }
+      const startY = touchStartYRef.current;
+      const currentY = event.touches[0]?.clientY;
+      if (startY === null || currentY === undefined || Math.abs(currentY - startY) < 8) {
+        // Ignore simple taps so tapping buttons like Save the Date never kills story playback
+        return;
+      }
+      touchStartYRef.current = null;
+      if (resumeTimeoutRef.current !== null) {
+        window.clearTimeout(resumeTimeoutRef.current);
+        resumeTimeoutRef.current = null;
       }
       setIsWaitingInitial(false);
       window.clearTimeout(autoTimer);
@@ -250,6 +301,10 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
       ) {
         const activeTag = document.activeElement?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+        if (resumeTimeoutRef.current !== null) {
+          window.clearTimeout(resumeTimeoutRef.current);
+          resumeTimeoutRef.current = null;
+        }
         setIsWaitingInitial(false);
         window.clearTimeout(autoTimer);
         if (isPlayingRef.current) {
@@ -266,8 +321,9 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
       }
     };
 
-    window.addEventListener('wheel', handleUserScrollCancel, { passive: true });
-    window.addEventListener('touchstart', handleUserScrollCancel, { passive: true });
+    window.addEventListener('wheel', handleUserWheelCancel, { passive: true });
+    window.addEventListener('touchstart', handleTouchStart, { passive: true });
+    window.addEventListener('touchmove', handleTouchMoveCancel, { passive: true });
     window.addEventListener('keydown', handleKeyNavCancel, { passive: true });
     window.addEventListener('scroll', handlePassiveScroll, { passive: true });
     window.addEventListener('resize', recomputeBounds, { passive: true });
@@ -281,11 +337,16 @@ export function useStoryAutoScroll(enabled: boolean): StoryAutoScrollState {
 
     return () => {
       window.clearTimeout(autoTimer);
+      if (resumeTimeoutRef.current !== null) {
+        window.clearTimeout(resumeTimeoutRef.current);
+        resumeTimeoutRef.current = null;
+      }
       stopRaf();
       resizeObserver.disconnect();
       mutationObserver.disconnect();
-      window.removeEventListener('wheel', handleUserScrollCancel);
-      window.removeEventListener('touchstart', handleUserScrollCancel);
+      window.removeEventListener('wheel', handleUserWheelCancel);
+      window.removeEventListener('touchstart', handleTouchStart);
+      window.removeEventListener('touchmove', handleTouchMoveCancel);
       window.removeEventListener('keydown', handleKeyNavCancel);
       window.removeEventListener('scroll', handlePassiveScroll);
       window.removeEventListener('resize', recomputeBounds);

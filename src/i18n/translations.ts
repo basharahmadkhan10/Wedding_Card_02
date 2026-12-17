@@ -103,6 +103,9 @@ export interface TranslationCopy {
     submittedBtn: string;
     totalAcceptedLabel: string;
     recentGuestsTitle: string;
+    prevPage: string;
+    nextPage: string;
+    pageSummary: string;
     nameRequired: string;
     errorGeneric: string;
   };
@@ -247,6 +250,9 @@ export const TRANSLATIONS: Record<Language, TranslationCopy> = {
       submittedBtn: 'Invitation Accepted • JazakAllah',
       totalAcceptedLabel: 'Honored Guests Accepted',
       recentGuestsTitle: 'Recent Warm Blessings',
+      prevPage: 'Prev',
+      nextPage: 'Next',
+      pageSummary: 'Showing 3 latest wishes per page',
       nameRequired: 'Please enter your name or family name.',
       errorGeneric: 'Unable to save right now. Please try again.',
     },
@@ -391,6 +397,9 @@ export const TRANSLATIONS: Record<Language, TranslationCopy> = {
       submittedBtn: 'دعوت قبول ہو گئی • جزاک اللہ',
       totalAcceptedLabel: 'معزز مہمانوں نے شرکت کی تصدیق کی',
       recentGuestsTitle: 'تازہ ترین مبارک دعائیں',
+      prevPage: 'پچھلا',
+      nextPage: 'اگلا',
+      pageSummary: 'ہر صفحے پر 3 تازہ ترین دعائیں',
       nameRequired: 'براہِ کرم اپنا نام یا خاندان کا نام درج کریں۔',
       errorGeneric: 'اس وقت محفوظ نہ ہو سکا، دوبارہ کوشش کریں۔',
     },

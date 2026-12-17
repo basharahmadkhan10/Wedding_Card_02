@@ -6,10 +6,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   if (req.method === 'GET') {
     try {
-      const payload = await getLatestRsvps();
+      const rawPage = Array.isArray(req.query.page) ? req.query.page[0] : req.query.page;
+      const pageNum = Math.max(1, Number.parseInt(String(rawPage ?? '1'), 10) || 1);
+      const payload = await getLatestRsvps(pageNum);
       return res.status(200).json(payload);
     } catch {
-      return res.status(200).json({ items: [], totalCount: 0 });
+      return res.status(200).json({
+        items: [],
+        totalCount: 0,
+        page: 1,
+        totalPages: 1,
+        dbConnected: false,
+      });
     }
   }
 
