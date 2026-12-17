@@ -1,26 +1,4 @@
-import { MongoClient, type Collection, type Db } from 'mongodb';
-
-export interface WalimaRsvpDocument {
-  id?: string;
-  name: string;
-  dua: string;
-  createdAt: string;
-}
-
-export interface WalimaStatsDocument {
-  _id: string;
-  count: number;
-}
-
-export interface PaginatedRsvpResult {
-  items: WalimaRsvpDocument[];
-  totalCount: number;
-  page: number;
-  totalPages: number;
-  dbConnected: boolean;
-  dbName: string;
-  dbReason: string;
-}
+import { MongoClient } from 'mongodb';
 
 const RSVP_COLLECTION = 'walima_rsvps';
 const STATS_COLLECTION = 'walima_stats';
@@ -28,18 +6,7 @@ const BLESSINGS_DOC_ID = 'walima_blessings';
 const INITIAL_BLESSINGS = 100;
 export const RSVP_PAGE_SIZE = 3;
 
-interface CachedMongo {
-  client: MongoClient | null;
-  promise: Promise<MongoClient> | null;
-  indexed: boolean;
-  lastReason: string;
-}
-
-const globalCache = globalThis as unknown as {
-  __walimaMongoCache?: CachedMongo;
-  __walimaFallbackBlessings?: number;
-  __walimaFallbackRsvps?: WalimaRsvpDocument[];
-};
+const globalCache = globalThis;
 
 if (!globalCache.__walimaMongoCache) {
   globalCache.__walimaMongoCache = {
@@ -56,17 +23,17 @@ if (!globalCache.__walimaFallbackRsvps) {
   globalCache.__walimaFallbackRsvps = [];
 }
 
-function cleanEnvValue(raw: string | undefined): string {
-  if (!raw) return '';
+function cleanEnvValue(raw) {
+  if (!raw || typeof raw !== 'string') return '';
   return raw.trim().replace(/^["']+|["']+$/g, '');
 }
 
-function resolveDbName(): string {
+function resolveDbName() {
   const cleaned = cleanEnvValue(process.env.MONGODB_DB_NAME);
   return cleaned || 'walima_invitation';
 }
 
-function resolveMongoUri(): { uri: string; reason: string } {
+function resolveMongoUri() {
   const raw =
     cleanEnvValue(process.env.MONGODB_URI) ||
     cleanEnvValue(process.env.MONGO_URI) ||
@@ -85,7 +52,7 @@ function resolveMongoUri(): { uri: string; reason: string } {
   return { uri: raw, reason: 'ok' };
 }
 
-function classifyMongoError(err: unknown): string {
+function classifyMongoError(err) {
   const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   const lower = msg.toLowerCase();
   if (lower.includes('authentication failed') || lower.includes('bad auth') || lower.includes('auth')) {
@@ -106,7 +73,7 @@ function classifyMongoError(err: unknown): string {
   return `db_error:${err instanceof Error ? err.name : 'unknown'}`;
 }
 
-async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: string }> {
+async function getDb() {
   const dbName = resolveDbName();
   const { uri, reason } = resolveMongoUri();
 
@@ -114,7 +81,7 @@ async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: strin
     return { db: null, dbName, dbReason: reason };
   }
 
-  const cache = globalCache.__walimaMongoCache!;
+  const cache = globalCache.__walimaMongoCache;
   if (cache.client) {
     return { db: cache.client.db(dbName), dbName, dbReason: 'ok' };
   }
@@ -135,10 +102,9 @@ async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: strin
 
     if (!cache.indexed) {
       try {
-        // Ensure both Walima collections & index exist immediately in Atlas schema
         await Promise.all([
           db
-            .collection<WalimaStatsDocument>(STATS_COLLECTION)
+            .collection(STATS_COLLECTION)
             .updateOne(
               { _id: BLESSINGS_DOC_ID },
               { $setOnInsert: { count: INITIAL_BLESSINGS } },
@@ -164,12 +130,7 @@ async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: strin
   }
 }
 
-export async function getBlessingsCount(): Promise<{
-  count: number;
-  dbConnected: boolean;
-  dbName: string;
-  dbReason: string;
-}> {
+export async function getBlessingsCount() {
   const { db, dbName, dbReason } = await getDb();
   if (!db) {
     return {
@@ -181,7 +142,7 @@ export async function getBlessingsCount(): Promise<{
   }
 
   try {
-    const stats: Collection<WalimaStatsDocument> = db.collection(STATS_COLLECTION);
+    const stats = db.collection(STATS_COLLECTION);
     const existing = await stats.findOne({ _id: BLESSINGS_DOC_ID });
     if (existing && typeof existing.count === 'number') {
       return { count: existing.count, dbConnected: true, dbName, dbReason: 'ok' };
@@ -205,12 +166,7 @@ export async function getBlessingsCount(): Promise<{
   }
 }
 
-export async function incrementBlessingsCount(): Promise<{
-  count: number;
-  dbConnected: boolean;
-  dbName: string;
-  dbReason: string;
-}> {
+export async function incrementBlessingsCount() {
   const { db, dbName, dbReason } = await getDb();
   if (!db) {
     globalCache.__walimaFallbackBlessings =
@@ -223,7 +179,7 @@ export async function incrementBlessingsCount(): Promise<{
     };
   }
 
-  const stats: Collection<WalimaStatsDocument> = db.collection(STATS_COLLECTION);
+  const stats = db.collection(STATS_COLLECTION);
   await stats.updateOne(
     { _id: BLESSINGS_DOC_ID },
     { $setOnInsert: { count: INITIAL_BLESSINGS } },
@@ -244,8 +200,8 @@ export async function incrementBlessingsCount(): Promise<{
   };
 }
 
-export async function getLatestRsvps(page = 1): Promise<PaginatedRsvpResult> {
-  const safePage = Math.max(1, Math.floor(page) || 1);
+export async function getLatestRsvps(page = 1) {
+  const safePage = Math.max(1, Math.floor(Number(page)) || 1);
   const { db, dbName, dbReason } = await getDb();
 
   if (!db) {
@@ -266,7 +222,7 @@ export async function getLatestRsvps(page = 1): Promise<PaginatedRsvpResult> {
   }
 
   try {
-    const rsvps: Collection<WalimaRsvpDocument> = db.collection(RSVP_COLLECTION);
+    const rsvps = db.collection(RSVP_COLLECTION);
     const totalCount = await rsvps.countDocuments();
     const totalPages = Math.max(1, Math.ceil(totalCount / RSVP_PAGE_SIZE));
     const currentPage = Math.min(safePage, totalPages);
@@ -308,10 +264,10 @@ export async function getLatestRsvps(page = 1): Promise<PaginatedRsvpResult> {
   }
 }
 
-export async function insertRsvp(name: string, dua: string): Promise<PaginatedRsvpResult> {
-  const doc: WalimaRsvpDocument = {
-    name: name.trim().slice(0, 80),
-    dua: dua.trim().slice(0, 240),
+export async function insertRsvp(name, dua) {
+  const doc = {
+    name: String(name ?? '').trim().slice(0, 80),
+    dua: String(dua ?? '').trim().slice(0, 240),
     createdAt: new Date().toISOString(),
   };
 
@@ -323,7 +279,7 @@ export async function insertRsvp(name: string, dua: string): Promise<PaginatedRs
     return getLatestRsvps(1);
   }
 
-  const rsvps: Collection<WalimaRsvpDocument> = db.collection(RSVP_COLLECTION);
+  const rsvps = db.collection(RSVP_COLLECTION);
   await rsvps.insertOne(doc);
   return getLatestRsvps(1);
 }

@@ -1,32 +1,28 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getLatestRsvps, insertRsvp } from './_lib/rsvpDb.ts';
+import { getLatestRsvps, insertRsvp } from './_lib/rsvpDb.js';
 
-function sendJson(res: ServerResponse, status: number, payload: unknown) {
+function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
 }
 
-async function readJsonBody(req: IncomingMessage & { body?: unknown }): Promise<Record<string, unknown>> {
+async function readJsonBody(req) {
   if (req.body && typeof req.body === 'object') {
-    return req.body as Record<string, unknown>;
+    return req.body;
   }
   if (typeof req.body === 'string' && req.body.trim()) {
-    return JSON.parse(req.body) as Record<string, unknown>;
+    return JSON.parse(req.body);
   }
-  const chunks: Buffer[] = [];
+  const chunks = [];
   for await (const chunk of req) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  return raw ? JSON.parse(raw) : {};
 }
 
-export default async function handler(
-  req: IncomingMessage & { body?: unknown },
-  res: ServerResponse,
-) {
+export default async function handler(req, res) {
   if (req.method === 'GET') {
     try {
       const url = new URL(req.url || '/', 'http://localhost');

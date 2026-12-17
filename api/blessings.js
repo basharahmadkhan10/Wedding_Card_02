@@ -1,14 +1,13 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getBlessingsCount, incrementBlessingsCount } from './_lib/rsvpDb.ts';
+import { getBlessingsCount, incrementBlessingsCount } from './_lib/rsvpDb.js';
 
-function sendJson(res: ServerResponse, status: number, payload: unknown) {
+function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse) {
+export default async function handler(req, res) {
   if (req.method === 'GET') {
     try {
       const payload = await getBlessingsCount();
