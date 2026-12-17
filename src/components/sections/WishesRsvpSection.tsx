@@ -54,7 +54,12 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
         totalCount?: number;
         page?: number;
         totalPages?: number;
+        dbConnected?: boolean;
+        dbReason?: string;
       };
+      if (data.dbConnected === false && data.dbReason) {
+        console.warn('[Walima DB] RSVP API fallback active:', data.dbReason);
+      }
       setItems(Array.isArray(data.items) ? data.items.slice(0, PAGE_SIZE) : []);
       const countVal = typeof data.totalCount === 'number' ? data.totalCount : 0;
       setTotalCount(countVal);

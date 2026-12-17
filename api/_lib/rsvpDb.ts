@@ -18,9 +18,10 @@ export interface PaginatedRsvpResult {
   page: number;
   totalPages: number;
   dbConnected: boolean;
+  dbName: string;
+  dbReason: string;
 }
 
-const DB_NAME = process.env.MONGODB_DB_NAME || 'walima_invitation';
 const RSVP_COLLECTION = 'walima_rsvps';
 const STATS_COLLECTION = 'walima_stats';
 const BLESSINGS_DOC_ID = 'walima_blessings';
@@ -31,6 +32,7 @@ interface CachedMongo {
   client: MongoClient | null;
   promise: Promise<MongoClient> | null;
   indexed: boolean;
+  lastReason: string;
 }
 
 const globalCache = globalThis as unknown as {
@@ -40,7 +42,12 @@ const globalCache = globalThis as unknown as {
 };
 
 if (!globalCache.__walimaMongoCache) {
-  globalCache.__walimaMongoCache = { client: null, promise: null, indexed: false };
+  globalCache.__walimaMongoCache = {
+    client: null,
+    promise: null,
+    indexed: false,
+    lastReason: 'uninitialized',
+  };
 }
 if (typeof globalCache.__walimaFallbackBlessings !== 'number') {
   globalCache.__walimaFallbackBlessings = INITIAL_BLESSINGS;
@@ -49,38 +56,82 @@ if (!globalCache.__walimaFallbackRsvps) {
   globalCache.__walimaFallbackRsvps = [];
 }
 
-function hasValidMongoUri(uri: string | undefined): uri is string {
-  if (!uri) return false;
-  const trimmed = uri.trim();
-  if (!trimmed || trimmed.includes('<cluster>') || trimmed.includes('<password>')) {
-    return false;
-  }
-  return trimmed.startsWith('mongodb://') || trimmed.startsWith('mongodb+srv://');
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^["']+|["']+$/g, '');
 }
 
-async function getDb(): Promise<Db | null> {
-  const uri = process.env.MONGODB_URI;
-  if (!hasValidMongoUri(uri)) {
-    return null;
+function resolveDbName(): string {
+  const cleaned = cleanEnvValue(process.env.MONGODB_DB_NAME);
+  return cleaned || 'walima_invitation';
+}
+
+function resolveMongoUri(): { uri: string; reason: string } {
+  const raw =
+    cleanEnvValue(process.env.MONGODB_URI) ||
+    cleanEnvValue(process.env.MONGO_URI) ||
+    cleanEnvValue(process.env.MONGODB_URL) ||
+    cleanEnvValue(process.env.DATABASE_URL);
+
+  if (!raw) {
+    return { uri: '', reason: 'missing_uri' };
+  }
+  if (raw.includes('<cluster>') || raw.includes('<password>') || raw.includes('<username>')) {
+    return { uri: '', reason: 'placeholder_uri' };
+  }
+  if (!raw.startsWith('mongodb://') && !raw.startsWith('mongodb+srv://')) {
+    return { uri: '', reason: 'invalid_uri_scheme' };
+  }
+  return { uri: raw, reason: 'ok' };
+}
+
+function classifyMongoError(err: unknown): string {
+  const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  const lower = msg.toLowerCase();
+  if (lower.includes('authentication failed') || lower.includes('bad auth') || lower.includes('auth')) {
+    return 'auth_failed_check_credentials';
+  }
+  if (
+    lower.includes('serverselection') ||
+    lower.includes('timed out') ||
+    lower.includes('econnrefused') ||
+    lower.includes('enotfound') ||
+    lower.includes('whitelist')
+  ) {
+    return 'atlas_network_or_ip_blocked_allow_0_0_0_0';
+  }
+  if (lower.includes('tls') || lower.includes('ssl')) {
+    return 'tls_error';
+  }
+  return `db_error:${err instanceof Error ? err.name : 'unknown'}`;
+}
+
+async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: string }> {
+  const dbName = resolveDbName();
+  const { uri, reason } = resolveMongoUri();
+
+  if (!uri) {
+    return { db: null, dbName, dbReason: reason };
   }
 
   const cache = globalCache.__walimaMongoCache!;
   if (cache.client) {
-    return cache.client.db(DB_NAME);
+    return { db: cache.client.db(dbName), dbName, dbReason: 'ok' };
   }
 
   try {
     if (!cache.promise) {
       const client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 5000,
-        connectTimeoutMS: 5000,
+        serverSelectionTimeoutMS: 6000,
+        connectTimeoutMS: 6000,
         maxPoolSize: 5,
       });
       cache.promise = client.connect();
     }
 
     cache.client = await cache.promise;
-    const db = cache.client.db(DB_NAME);
+    const db = cache.client.db(dbName);
+    cache.lastReason = 'ok';
 
     if (!cache.indexed) {
       cache.indexed = true;
@@ -92,47 +143,73 @@ async function getDb(): Promise<Db | null> {
         });
     }
 
-    return db;
+    return { db, dbName, dbReason: 'ok' };
   } catch (err) {
-    // Clear rejected connection promise so future requests can retry cleanly
     cache.promise = null;
     cache.client = null;
-    console.error('[walima-db] MongoDB connection failed:', err);
-    return null;
+    const classified = classifyMongoError(err);
+    cache.lastReason = classified;
+    console.error('[walima-db] MongoDB connection failed:', classified, err);
+    return { db: null, dbName, dbReason: classified };
   }
 }
 
-export async function getBlessingsCount(): Promise<{ count: number; dbConnected: boolean }> {
-  const db = await getDb();
+export async function getBlessingsCount(): Promise<{
+  count: number;
+  dbConnected: boolean;
+  dbName: string;
+  dbReason: string;
+}> {
+  const { db, dbName, dbReason } = await getDb();
   if (!db) {
     return {
       count: globalCache.__walimaFallbackBlessings ?? INITIAL_BLESSINGS,
       dbConnected: false,
+      dbName,
+      dbReason,
     };
   }
 
-  const stats: Collection<WalimaStatsDocument> = db.collection(STATS_COLLECTION);
-  const existing = await stats.findOne({ _id: BLESSINGS_DOC_ID });
-  if (existing && typeof existing.count === 'number') {
-    return { count: existing.count, dbConnected: true };
-  }
+  try {
+    const stats: Collection<WalimaStatsDocument> = db.collection(STATS_COLLECTION);
+    const existing = await stats.findOne({ _id: BLESSINGS_DOC_ID });
+    if (existing && typeof existing.count === 'number') {
+      return { count: existing.count, dbConnected: true, dbName, dbReason: 'ok' };
+    }
 
-  await stats.updateOne(
-    { _id: BLESSINGS_DOC_ID },
-    { $setOnInsert: { count: INITIAL_BLESSINGS } },
-    { upsert: true },
-  );
-  return { count: INITIAL_BLESSINGS, dbConnected: true };
+    await stats.updateOne(
+      { _id: BLESSINGS_DOC_ID },
+      { $setOnInsert: { count: INITIAL_BLESSINGS } },
+      { upsert: true },
+    );
+    return { count: INITIAL_BLESSINGS, dbConnected: true, dbName, dbReason: 'ok' };
+  } catch (err) {
+    const reason = classifyMongoError(err);
+    console.error('[walima-db] getBlessingsCount error:', reason, err);
+    return {
+      count: globalCache.__walimaFallbackBlessings ?? INITIAL_BLESSINGS,
+      dbConnected: false,
+      dbName,
+      dbReason: reason,
+    };
+  }
 }
 
-export async function incrementBlessingsCount(): Promise<{ count: number; dbConnected: boolean }> {
-  const db = await getDb();
+export async function incrementBlessingsCount(): Promise<{
+  count: number;
+  dbConnected: boolean;
+  dbName: string;
+  dbReason: string;
+}> {
+  const { db, dbName, dbReason } = await getDb();
   if (!db) {
     globalCache.__walimaFallbackBlessings =
       (globalCache.__walimaFallbackBlessings ?? INITIAL_BLESSINGS) + 1;
     return {
       count: globalCache.__walimaFallbackBlessings,
       dbConnected: false,
+      dbName,
+      dbReason,
     };
   }
 
@@ -152,12 +229,14 @@ export async function incrementBlessingsCount(): Promise<{ count: number; dbConn
   return {
     count: result?.count ?? INITIAL_BLESSINGS + 1,
     dbConnected: true,
+    dbName,
+    dbReason: 'ok',
   };
 }
 
 export async function getLatestRsvps(page = 1): Promise<PaginatedRsvpResult> {
   const safePage = Math.max(1, Math.floor(page) || 1);
-  const db = await getDb();
+  const { db, dbName, dbReason } = await getDb();
 
   if (!db) {
     const list = globalCache.__walimaFallbackRsvps ?? [];
@@ -171,34 +250,52 @@ export async function getLatestRsvps(page = 1): Promise<PaginatedRsvpResult> {
       page: currentPage,
       totalPages,
       dbConnected: false,
+      dbName,
+      dbReason,
     };
   }
 
-  const rsvps: Collection<WalimaRsvpDocument> = db.collection(RSVP_COLLECTION);
-  const totalCount = await rsvps.countDocuments();
-  const totalPages = Math.max(1, Math.ceil(totalCount / RSVP_PAGE_SIZE));
-  const currentPage = Math.min(safePage, totalPages);
-  const skip = (currentPage - 1) * RSVP_PAGE_SIZE;
+  try {
+    const rsvps: Collection<WalimaRsvpDocument> = db.collection(RSVP_COLLECTION);
+    const totalCount = await rsvps.countDocuments();
+    const totalPages = Math.max(1, Math.ceil(totalCount / RSVP_PAGE_SIZE));
+    const currentPage = Math.min(safePage, totalPages);
+    const skip = (currentPage - 1) * RSVP_PAGE_SIZE;
 
-  const docs = await rsvps
-    .find({})
-    .sort({ createdAt: -1, _id: -1 })
-    .skip(skip)
-    .limit(RSVP_PAGE_SIZE)
-    .toArray();
+    const docs = await rsvps
+      .find({})
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(RSVP_PAGE_SIZE)
+      .toArray();
 
-  return {
-    items: docs.map((d) => ({
-      id: String(d._id),
-      name: String(d.name ?? ''),
-      dua: String(d.dua ?? ''),
-      createdAt: String(d.createdAt ?? new Date().toISOString()),
-    })),
-    totalCount,
-    page: currentPage,
-    totalPages,
-    dbConnected: true,
-  };
+    return {
+      items: docs.map((d) => ({
+        id: String(d._id),
+        name: String(d.name ?? ''),
+        dua: String(d.dua ?? ''),
+        createdAt: String(d.createdAt ?? new Date().toISOString()),
+      })),
+      totalCount,
+      page: currentPage,
+      totalPages,
+      dbConnected: true,
+      dbName,
+      dbReason: 'ok',
+    };
+  } catch (err) {
+    const reason = classifyMongoError(err);
+    console.error('[walima-db] getLatestRsvps error:', reason, err);
+    return {
+      items: [],
+      totalCount: 0,
+      page: 1,
+      totalPages: 1,
+      dbConnected: false,
+      dbName,
+      dbReason: reason,
+    };
+  }
 }
 
 export async function insertRsvp(name: string, dua: string): Promise<PaginatedRsvpResult> {
@@ -208,7 +305,7 @@ export async function insertRsvp(name: string, dua: string): Promise<PaginatedRs
     createdAt: new Date().toISOString(),
   };
 
-  const db = await getDb();
+  const { db } = await getDb();
   if (!db) {
     const list = globalCache.__walimaFallbackRsvps ?? [];
     list.unshift({ ...doc, id: `local-${Date.now()}` });

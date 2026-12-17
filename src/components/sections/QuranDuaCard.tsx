@@ -26,9 +26,14 @@ export const QuranDuaCard = memo(function QuranDuaCard({
     let active = true;
     fetch('/api/blessings')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { count?: number } | null) => {
-        if (active && data && typeof data.count === 'number') {
-          setBlessingCount(data.count);
+      .then((data: { count?: number; dbConnected?: boolean; dbReason?: string } | null) => {
+        if (active && data) {
+          if (typeof data.count === 'number') {
+            setBlessingCount(data.count);
+          }
+          if (data.dbConnected === false && data.dbReason) {
+            console.warn('[Walima DB] Blessings API fallback active:', data.dbReason);
+          }
         }
       })
       .catch(() => {
