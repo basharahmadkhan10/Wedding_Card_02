@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getLatestRsvps, insertRsvp } from './_lib/rsvpDb.js';
+import { getLatestRsvps, insertRsvp } from './_lib/rsvpDb.ts';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.statusCode = status;

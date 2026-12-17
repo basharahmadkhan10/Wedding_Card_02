@@ -48,7 +48,10 @@ export const WishesRsvpSection = memo(function WishesRsvpSection({
     setIsLoadingPage(true);
     try {
       const res = await fetch(`/api/rsvp?page=${safePage}`);
-      if (!res.ok) throw new Error('API unavailable');
+      if (!res.ok) {
+        console.error('[Walima DB] /api/rsvp failed:', res.status, await res.text());
+        throw new Error('API unavailable');
+      }
       const data = (await res.json()) as {
         items?: RsvpGuestItem[];
         totalCount?: number;

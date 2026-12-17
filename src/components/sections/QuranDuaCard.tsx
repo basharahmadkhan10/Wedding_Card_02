@@ -25,8 +25,18 @@ export const QuranDuaCard = memo(function QuranDuaCard({
   useEffect(() => {
     let active = true;
     fetch('/api/blessings')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { count?: number; dbConnected?: boolean; dbReason?: string } | null) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          console.error('[Walima DB] /api/blessings failed:', res.status, await res.text());
+          return null;
+        }
+        return (await res.json()) as {
+          count?: number;
+          dbConnected?: boolean;
+          dbReason?: string;
+        };
+      })
+      .then((data) => {
         if (active && data) {
           if (typeof data.count === 'number') {
             setBlessingCount(data.count);

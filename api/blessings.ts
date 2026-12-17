@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getBlessingsCount, incrementBlessingsCount } from './_lib/rsvpDb.js';
+import { getBlessingsCount, incrementBlessingsCount } from './_lib/rsvpDb.ts';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.statusCode = status;

@@ -134,13 +134,23 @@ async function getDb(): Promise<{ db: Db | null; dbName: string; dbReason: strin
     cache.lastReason = 'ok';
 
     if (!cache.indexed) {
-      cache.indexed = true;
-      void db
-        .collection(RSVP_COLLECTION)
-        .createIndex({ createdAt: -1, _id: -1 })
-        .catch(() => {
-          cache.indexed = false;
-        });
+      try {
+        // Ensure both Walima collections & index exist immediately in Atlas schema
+        await Promise.all([
+          db
+            .collection<WalimaStatsDocument>(STATS_COLLECTION)
+            .updateOne(
+              { _id: BLESSINGS_DOC_ID },
+              { $setOnInsert: { count: INITIAL_BLESSINGS } },
+              { upsert: true },
+            ),
+          db.collection(RSVP_COLLECTION).createIndex({ createdAt: -1, _id: -1 }),
+        ]);
+        cache.indexed = true;
+      } catch (indexErr) {
+        cache.indexed = false;
+        console.warn('[walima-db] Schema/index bootstrap warning:', indexErr);
+      }
     }
 
     return { db, dbName, dbReason: 'ok' };
