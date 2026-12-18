@@ -75,7 +75,7 @@ export const WALIMA_CONFIG: WalimaConfig = {
     'https://www.google.co.in/maps/place/Garv+hotel+and+resort/@24.7885484,84.9990578,17z/data=!4m13!1m2!2m1!1sGarv+hotel+near+bisar+talab+gaya!3m9!1s0x39f32b006ce5ffe1:0x72ea5913ad873d74!5m2!4m1!1i2!8m2!3d24.7885763!4d85.0018872!15sCiBHYXJ2IGhvdGVsIG5lYXIgYmlzYXIgdGFsYWIgZ2F5YVoiIiBnYXJ2IGhvdGVsIG5lYXIgYmlzYXIgdGFsYWIgZ2F5YZIBDHJlc29ydF9ob3RlbJoBJENoZERTVWhOTUc5blMwVkpRMEZuU1VSUWNXUkxabDluUlJBQuABAPoBBAgAED4!16s%2Fg%2F11wmmqzn6f?entry=ttu&g_ep=EgoyMDI2MTIxNC4wIKXMDSoASAFQAw%3D%3D',
   latitude: 24.7885763,
   longitude: 85.0018872,
-  nasheedAudioPath: '/audio/nasheed.mp3',
+  nasheedAudioPath: '/audio/nasheed.m4a',
   coupleImageWebp: '/images/couple-illustration.webp',
   coupleImageJpg: '/images/couple-illustration.jpg',
   initialBlessings: 100,
